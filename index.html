@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>IAT — Sesgo Racial Implícito en América Latina</title>
+<meta name="description" content="Test de Asociación Implícita: mide asociaciones automáticas entre categorías étnico-raciales y atributos valorativos.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@300;400;600;700&display=swap" rel="stylesheet">
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body, #root { min-height: 100vh; }
+  body { background: #0a0a0f; color: #e8e6e1; font-family: 'IBM Plex Mono', 'Menlo', monospace; }
+  select { -webkit-appearance: none; -moz-appearance: none; appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='%236b7280' viewBox='0 0 16 16'%3E%3Cpath d='M8 11L3 6h10z'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 12px center; }
+  input::-webkit-outer-spin-button, input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  input[type=number] { -moz-appearance: textfield; }
+  ::selection { background: #2dd4bf33; }
+</style>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback } = React;
+
+// ============================================================
+// CONFIGURATION — paste your Google Apps Script URL here
+// ============================================================
+const SHEET_WEBHOOK_URL = "";
+// Example: "https://script.google.com/macros/s/AKfyc.../exec"
+// Leave empty to disable server saving (CSV download still works)
+// ============================================================
+
+const STIMULI = {
+  indigenous: { label: "Indígena / Afrodescendiente", shortLabel: "Indígena/Afro", items: ["Mamani", "Quispe", "Huanca", "Condori", "Apaza", "Choque", "Cusi", "Colque"] },
+  european: { label: "Europeo / Blanco", shortLabel: "Europeo/Blanco", items: ["Fernández", "González", "Martínez", "Schmidt", "Weber", "Müller", "López", "Bauer"] },
+  good: { label: "Bueno", shortLabel: "Bueno", items: ["Alegría", "Amor", "Paz", "Felicidad", "Bondad", "Hermoso", "Placer", "Maravilloso"] },
+  bad: { label: "Malo", shortLabel: "Malo", items: ["Odio", "Dolor", "Guerra", "Terrible", "Horrible", "Agonía", "Crueldad", "Desgracia"] },
+};
+
+const BLOCKS = [
+  { id: 1, name: "Práctica: Conceptos objetivo", description: "Clasifica los apellidos según su origen étnico.", leftCategories: ["indigenous"], rightCategories: ["european"], trialsCount: 20, isTest: false, isPractice: true },
+  { id: 2, name: "Práctica: Atributos", description: "Clasifica las palabras como buenas o malas.", leftCategories: ["good"], rightCategories: ["bad"], trialsCount: 20, isTest: false, isPractice: true },
+  { id: 3, name: "Bloque combinado 1 (práctica)", description: "Clasifica usando ambas categorías combinadas.", leftCategories: ["indigenous", "good"], rightCategories: ["european", "bad"], trialsCount: 20, isTest: false },
+  { id: 4, name: "Bloque combinado 1 (prueba)", description: "Igual que el anterior — este bloque cuenta.", leftCategories: ["indigenous", "good"], rightCategories: ["european", "bad"], trialsCount: 40, isTest: true, testBlock: "compatible" },
+  { id: 5, name: "Práctica: Conceptos invertidos", description: "Las categorías de apellidos se invierten de lado.", leftCategories: ["european"], rightCategories: ["indigenous"], trialsCount: 40, isTest: false, isPractice: true },
+  { id: 6, name: "Bloque combinado 2 (práctica)", description: "Clasifica con la nueva combinación.", leftCategories: ["european", "good"], rightCategories: ["indigenous", "bad"], trialsCount: 20, isTest: false },
+  { id: 7, name: "Bloque combinado 2 (prueba)", description: "Igual que el anterior — este bloque cuenta.", leftCategories: ["european", "good"], rightCategories: ["indigenous", "bad"], trialsCount: 40, isTest: true, testBlock: "incompatible" },
+];
+
+const ETHNICITY_OPTIONS = ["Indígena originario/a", "Afrodescendiente", "Mestizo/a", "Blanco/a", "Mulato/a", "Otro", "Prefiero no responder"];
+const GENDER_OPTIONS = ["Mujer", "Hombre", "No binario", "Prefiero no responder"];
+
+function shuffle(arr) { const a = [...arr]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+function generateTrials(block) {
+  const allCats = [...block.leftCategories, ...block.rightCategories];
+  let pool = [];
+  allCats.forEach(cat => { STIMULI[cat].items.forEach(item => { pool.push({ word: item, category: cat, correctSide: block.leftCategories.includes(cat) ? "left" : "right" }); }); });
+  let trials = [];
+  while (trials.length < block.trialsCount) trials = trials.concat(shuffle(pool));
+  return trials.slice(0, block.trialsCount);
+}
+
+function computeDScore(cRTs, iRTs) {
+  const all = [...cRTs, ...iRTs];
+  if (all.length === 0) return { d: 0, sd: 0, meanC: 0, meanI: 0 };
+  const mean = arr => arr.reduce((a, b) => a + b, 0) / arr.length;
+  const sd = Math.sqrt(all.reduce((s, x) => s + Math.pow(x - mean(all), 2), 0) / (all.length - 1));
+  const d = sd === 0 ? 0 : (mean(iRTs) - mean(cRTs)) / sd;
+  return { d: Math.round(d * 1000) / 1000, sd: Math.round(sd), meanC: Math.round(mean(cRTs)), meanI: Math.round(mean(iRTs)) };
+}
+
+function interpretD(d) {
+  const abs = Math.abs(d);
+  const dir = d > 0 ? "pro-europeo/blanco" : "pro-indígena/afro";
+  if (abs < 0.15) return { level: "sin preferencia", color: "#6b7280", detail: "No se detecta preferencia automática significativa." };
+  if (abs < 0.35) return { level: "leve", color: "#f59e0b", detail: "Preferencia automática leve " + dir + "." };
+  if (abs < 0.65) return { level: "moderada", color: "#f97316", detail: "Preferencia automática moderada " + dir + "." };
+  return { level: "fuerte", color: "#ef4444", detail: "Preferencia automática fuerte " + dir + "." };
+}
+
+function genId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+
+const CAT_COLORS = { indigenous: "#2dd4bf", european: "#f472b6", good: "#a3e635", bad: "#fb923c" };
+const bg = "#0a0a0f", fg = "#e8e6e1", accent = "#2dd4bf", cardBg = "#111118", borderSub = "#1e1e2a";
+const mono = "'IBM Plex Mono', 'Menlo', monospace", sans = "'IBM Plex Sans', 'Helvetica Neue', sans-serif";
+const inputStyle = { background: "#16161e", border: "1px solid " + borderSub, borderRadius: 6, color: fg, padding: "10px 14px", fontSize: 14, fontFamily: mono, width: "100%", outline: "none", boxSizing: "border-box" };
+const labelStyle = { fontSize: 12, color: "#9ca3af", marginBottom: 6, display: "block", fontWeight: 500 };
+
+function CatLabel({ cat }) {
+  return <span style={{ color: CAT_COLORS[cat], fontWeight: 700, fontSize: 14, letterSpacing: "0.02em" }}>{STIMULI[cat].shortLabel}</span>;
+}
+
+// Send data to Google Sheets
+async function saveToSheet(payload) {
+  if (!SHEET_WEBHOOK_URL) return { ok: false, reason: "no_url" };
+  try {
+    const resp = await fetch(SHEET_WEBHOOK_URL, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" }, // text/plain avoids CORS preflight
+      body: JSON.stringify(payload),
+    });
+    const json = await resp.json();
+    return { ok: json.status === "ok" };
+  } catch (e) {
+    console.error("Sheet save error:", e);
+    return { ok: false, reason: e.message };
+  }
+}
+
+function downloadCSV(results, demographics, participantId) {
+  const header = "participant_id,email,block_id,is_test,test_block,word,category,correct_side,rt_ms,errors";
+  const rows = results.map(r => participantId + "," + (demographics.email||"") + "," + r.blockId + "," + (r.isTest ? 1 : 0) + "," + (r.testBlock || "") + "," + r.word + "," + r.category + "," + r.correctSide + "," + Math.round(r.rt) + "," + r.errorsBeforeCorrect);
+  const csv = [header, ...rows].join("\n");
+  const blob = new Blob([csv], { type: "text/csv" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a"); a.href = url; a.download = "iat_" + participantId + ".csv"; a.click();
+}
+
+function App() {
+  const [phase, setPhase] = useState("consent");
+  const [demographics, setDemographics] = useState({ gender: "", age: "", city: "", hh_members: "", hh_rooms: "", ethnicity: "", email: "", referral_email: "", future_participate: false });
+  const [demoErrors, setDemoErrors] = useState({});
+  const [blockIdx, setBlockIdx] = useState(0);
+  const [trials, setTrials] = useState([]);
+  const [trialIdx, setTrialIdx] = useState(0);
+  const [trialStart, setTrialStart] = useState(null);
+  const [error, setError] = useState(false);
+  const [errorCount, setErrorCount] = useState(0);
+  const [allResults, setAllResults] = useState([]);
+  const [counterBalance, setCounterBalance] = useState(0);
+  const [participantId] = useState(genId);
+  const [saving, setSaving] = useState(false);
+  const [saveStatus, setSaveStatus] = useState(null); // null | "ok" | "fail" | "no_url"
+
+  useEffect(() => { setCounterBalance(Math.random() < 0.5 ? 0 : 1); }, []);
+
+  const getBlocks = useCallback(() => {
+    if (counterBalance === 0) return BLOCKS;
+    return BLOCKS.map(b => {
+      if (b.id === 3 || b.id === 4) return { ...b, leftCategories: ["european", "good"], rightCategories: ["indigenous", "bad"], testBlock: b.isTest ? "incompatible" : b.testBlock };
+      if (b.id === 6 || b.id === 7) return { ...b, leftCategories: ["indigenous", "good"], rightCategories: ["european", "bad"], testBlock: b.isTest ? "compatible" : b.testBlock };
+      return b;
+    });
+  }, [counterBalance]);
+
+  const currentBlock = getBlocks()[blockIdx];
+  const currentTrial = trials[trialIdx];
+
+  const startBlock = useCallback(() => {
+    const block = getBlocks()[blockIdx];
+    setTrials(generateTrials(block));
+    setTrialIdx(0); setError(false); setErrorCount(0);
+    setPhase("running");
+    setTrialStart(performance.now());
+  }, [blockIdx, getBlocks]);
+
+  useEffect(() => {
+    if (phase !== "running" || !currentTrial) return;
+    const handler = (e) => {
+      if (e.key !== "e" && e.key !== "E" && e.key !== "i" && e.key !== "I") return;
+      e.preventDefault();
+      const side = e.key.toLowerCase() === "e" ? "left" : "right";
+      const rt = performance.now() - trialStart;
+      if (side !== currentTrial.correctSide) { setError(true); setErrorCount(c => c + 1); return; }
+      setError(false);
+      const result = { blockId: currentBlock.id, isTest: currentBlock.isTest, testBlock: currentBlock.testBlock || "", word: currentTrial.word, category: currentTrial.category, correctSide: currentTrial.correctSide, rt, errorsBeforeCorrect: errorCount };
+      setAllResults(prev => [...prev, result]);
+      setErrorCount(0);
+      if (trialIdx + 1 >= trials.length) {
+        if (blockIdx + 1 >= getBlocks().length) setPhase("results");
+        else { setBlockIdx(prev => prev + 1); setPhase("instructions"); }
+      } else { setTrialIdx(prev => prev + 1); setTrialStart(performance.now()); }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [phase, currentTrial, trialStart, trialIdx, trials, blockIdx, currentBlock, getBlocks, errorCount]);
+
+  useEffect(() => {
+    if (phase !== "instructions") return;
+    const handler = (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); startBlock(); } };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [phase, startBlock]);
+
+  // Auto-save on results
+  useEffect(() => {
+    if (phase !== "results" || saveStatus !== null) return;
+    (async () => {
+      setSaving(true);
+      const cRTs = allResults.filter(r => r.isTest && r.testBlock === "compatible").map(r => r.rt);
+      const iRTs = allResults.filter(r => r.isTest && r.testBlock === "incompatible").map(r => r.rt);
+      const scores = computeDScore(cRTs, iRTs);
+      const payload = {
+        participantId, timestamp: new Date().toISOString(), demographics, counterBalance, scores,
+        totalTrials: allResults.length, testTrials: allResults.filter(r => r.isTest).length,
+        totalErrors: allResults.reduce((s, r) => s + r.errorsBeforeCorrect, 0),
+        trials: allResults.map(r => ({ b: r.blockId, t: r.isTest ? 1 : 0, tb: r.testBlock, w: r.word, c: r.category, s: r.correctSide, rt: Math.round(r.rt), e: r.errorsBeforeCorrect })),
+      };
+      const result = await saveToSheet(payload);
+      setSaveStatus(result.ok ? "ok" : result.reason === "no_url" ? "no_url" : "fail");
+      setSaving(false);
+    })();
+  }, [phase, saveStatus, allResults, demographics, counterBalance, participantId]);
+
+  const getResults = () => {
+    const cRTs = allResults.filter(r => r.isTest && r.testBlock === "compatible").map(r => r.rt);
+    const iRTs = allResults.filter(r => r.isTest && r.testBlock === "incompatible").map(r => r.rt);
+    return computeDScore(cRTs, iRTs);
+  };
+
+  const validateDemographics = () => {
+    const errs = {};
+    if (!demographics.gender) errs.gender = true;
+    if (!demographics.age || isNaN(demographics.age) || +demographics.age < 12 || +demographics.age > 99) errs.age = true;
+    if (!demographics.city.trim()) errs.city = true;
+    if (!demographics.hh_members || isNaN(demographics.hh_members) || +demographics.hh_members < 1) errs.hh_members = true;
+    if (!demographics.hh_rooms || isNaN(demographics.hh_rooms) || +demographics.hh_rooms < 1) errs.hh_rooms = true;
+    if (!demographics.ethnicity) errs.ethnicity = true;
+    if (demographics.future_participate && (!demographics.email || !/\S+@\S+\.\S+/.test(demographics.email))) errs.email = true;
+    if (demographics.referral_email && !/\S+@\S+\.\S+/.test(demographics.referral_email)) errs.referral_email = true;
+    setDemoErrors(errs);
+    return Object.keys(errs).length === 0;
+  };
+
+  // ===================== CONSENT =====================
+  if (phase === "consent") {
+    return (
+      <div style={{ background: bg, minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: mono, color: fg, padding: 20 }}>
+        <div style={{ maxWidth: 600, width: "100%" }}>
+          <div style={{ fontSize: 11, letterSpacing: "0.25em", textTransform: "uppercase", color: accent, marginBottom: 8, fontWeight: 600 }}>Consentimiento Informado</div>
+          <h1 style={{ fontSize: 24, fontWeight: 300, marginBottom: 20, fontFamily: sans }}>Test de Asociación Implícita</h1>
+          <div style={{ background: cardBg, borderRadius: 10, padding: 24, fontSize: 13, color: "#9ca3af", lineHeight: 1.8, marginBottom: 24, border: "1px solid " + borderSub }}>
+            <p style={{ marginBottom: 12 }}>Este es un estudio piloto que mide asociaciones automáticas entre categorías étnico-raciales y atributos valorativos. El test dura aproximadamente 5–8 minutos.</p>
+            <p style={{ marginBottom: 12 }}><strong style={{ color: fg }}>Datos recolectados:</strong> Se registrarán tus respuestas demográficas (género, edad, ciudad, composición del hogar, autoidentificación étnica) y los tiempos de reacción durante el test. Todos los datos se almacenan de forma anónima con un identificador aleatorio.</p>
+            <p style={{ marginBottom: 12 }}><strong style={{ color: fg }}>Participación voluntaria:</strong> Tu participación es completamente voluntaria. Puedes abandonar el test en cualquier momento cerrando esta ventana.</p>
+            <p style={{ marginBottom: 12 }}><strong style={{ color: fg }}>Juegos futuros:</strong> Al final se te preguntará si deseas participar en juegos experimentales futuros, algunos de los cuales podrían incluir compensación monetaria.</p>
+            <p><strong style={{ color: fg }}>Confidencialidad:</strong> Los datos se utilizarán únicamente con fines de investigación. Tu correo electrónico se usará solo para contactarte sobre juegos futuros y no será compartido con terceros.</p>
+          </div>
+          <button onClick={() => setPhase("demographics")} style={{ background: accent, color: bg, border: "none", borderRadius: 6, padding: "12px 28px", fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: mono, letterSpacing: "0.05em" }}>
+            ACEPTO PARTICIPAR →
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // ===================== DEMOGRAPHICS =====================
+  if (phase === "demographics") {
+    const update = (k, v) => setDemographics(prev => ({ ...prev, [k]: v }));
+    const errB = k => demoErrors[k] ? { borderColor: "#ef4444" } : {};
+    return (
+      <div style={{ background: bg, minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: mono, color: fg, padding: 20 }}>
+        <div style={{ maxWidth: 520, width: "100%" }}>
+          <div style={{ fontSize: 11, letterSpacing: "0.25em", textTransform: "uppercase", color: accent, marginBottom: 8, fontWeight: 600 }}>Paso 1 de 2</div>
+          <h2 style={{ fontSize: 22, fontWeight: 300, marginBottom: 24, fontFamily: sans }}>Información demográfica</h2>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 16 }}>
+            <div>
+              <label style={labelStyle}>Género *</label>
+              <select value={demographics.gender} onChange={e => update("gender", e.target.value)} style={{ ...inputStyle, ...errB("gender"), cursor: "pointer" }}>
+                <option value="">Seleccionar...</option>
+                {GENDER_OPTIONS.map(g => <option key={g} value={g}>{g}</option>)}
+              </select>
+            </div>
+            <div>
+              <label style={labelStyle}>Edad *</label>
+              <input type="number" min="12" max="99" placeholder="Ej: 28" value={demographics.age} onChange={e => update("age", e.target.value)} style={{ ...inputStyle, ...errB("age") }} />
+            </div>
+          </div>
+          <div style={{ marginBottom: 16 }}>
+            <label style={labelStyle}>Ciudad *</label>
+            <input type="text" placeholder="Ej: La Paz, Bogotá, CDMX..." value={demographics.city} onChange={e => update("city", e.target.value)} style={{ ...inputStyle, ...errB("city") }} />
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 16 }}>
+            <div>
+              <label style={labelStyle}>Miembros del hogar *</label>
+              <input type="number" min="1" max="30" placeholder="Personas" value={demographics.hh_members} onChange={e => update("hh_members", e.target.value)} style={{ ...inputStyle, ...errB("hh_members") }} />
+            </div>
+            <div>
+              <label style={labelStyle}>Cuartos en el hogar *</label>
+              <input type="number" min="1" max="50" placeholder="Cuartos" value={demographics.hh_rooms} onChange={e => update("hh_rooms", e.target.value)} style={{ ...inputStyle, ...errB("hh_rooms") }} />
+            </div>
+          </div>
+          <div style={{ marginBottom: 16 }}>
+            <label style={labelStyle}>Autoidentificación étnica *</label>
+            <select value={demographics.ethnicity} onChange={e => update("ethnicity", e.target.value)} style={{ ...inputStyle, ...errB("ethnicity"), cursor: "pointer" }}>
+              <option value="">Seleccionar...</option>
+              {ETHNICITY_OPTIONS.map(e => <option key={e} value={e}>{e}</option>)}
+            </select>
+          </div>
+          <div style={{ marginBottom: 16 }}>
+            <label style={labelStyle}>Tu correo electrónico {demographics.future_participate ? "*" : "(opcional)"}</label>
+            <input type="email" placeholder="tu@correo.com" value={demographics.email} onChange={e => update("email", e.target.value)} style={{ ...inputStyle, ...errB("email") }} />
+            <div style={{ fontSize: 10, color: "#4b5563", marginTop: 4 }}>Necesario si quieres participar en juegos futuros.</div>
+          </div>
+          <div style={{ marginBottom: 16 }}>
+            <label style={labelStyle}>Envíalo a alguien (opcional)</label>
+            <input type="email" placeholder="amigo@correo.com" value={demographics.referral_email} onChange={e => update("referral_email", e.target.value)} style={{ ...inputStyle, ...errB("referral_email") }} />
+            <div style={{ fontSize: 10, color: "#4b5563", marginTop: 4 }}>Le enviaremos una invitación para tomar el test.</div>
+          </div>
+          <div style={{ marginBottom: 28, padding: "16px 18px", background: cardBg, borderRadius: 8, border: "1px solid " + borderSub }}>
+            <label style={{ display: "flex", alignItems: "flex-start", gap: 10, cursor: "pointer", fontSize: 13, color: "#9ca3af", lineHeight: 1.6 }}>
+              <input type="checkbox" checked={demographics.future_participate} onChange={e => update("future_participate", e.target.checked)} style={{ marginTop: 4, accentColor: accent, width: 16, height: 16, flexShrink: 0 }} />
+              <span>Quiero participar en juegos experimentales futuros. Entiendo que algunos podrían incluir compensación monetaria dependiendo del juego.</span>
+            </label>
+          </div>
+          {Object.keys(demoErrors).length > 0 && <div style={{ fontSize: 12, color: "#ef4444", marginBottom: 16 }}>Por favor completa todos los campos obligatorios.</div>}
+          <button onClick={() => { if (validateDemographics()) setPhase("intro"); }} style={{ background: accent, color: bg, border: "none", borderRadius: 6, padding: "12px 28px", fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: mono, letterSpacing: "0.05em" }}>
+            CONTINUAR AL TEST →
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // ===================== INTRO =====================
+  if (phase === "intro") {
+    return (
+      <div style={{ background: bg, minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: mono, color: fg, padding: 20 }}>
+        <div style={{ maxWidth: 640, width: "100%" }}>
+          <div style={{ fontSize: 11, letterSpacing: "0.25em", textTransform: "uppercase", color: accent, marginBottom: 8, fontWeight: 600 }}>Test de Asociación Implícita</div>
+          <h1 style={{ fontSize: 28, fontWeight: 300, lineHeight: 1.3, marginBottom: 24, fontFamily: sans }}>
+            Sesgo racial implícito en <span style={{ color: accent, fontWeight: 600 }}>América Latina</span>
+          </h1>
+          <div style={{ fontSize: 13, lineHeight: 1.8, color: "#9ca3af", marginBottom: 28 }}>
+            <p style={{ marginBottom: 12 }}>Clasificarás palabras en categorías usando el teclado. Algunas son apellidos de origen étnico distinto; otras son palabras con valor positivo o negativo.</p>
+            <p>
+              <strong style={{ color: fg }}>Teclas:</strong>{" "}
+              <span style={{ background: "#1e1e2a", padding: "2px 8px", borderRadius: 4, color: accent, fontWeight: 700 }}>E</span> = izquierda,{" "}
+              <span style={{ background: "#1e1e2a", padding: "2px 8px", borderRadius: 4, color: accent, fontWeight: 700 }}>I</span> = derecha.
+              Responde lo más rápido posible. Si te equivocas aparecerá <span style={{ color: "#ef4444" }}>✗</span> — corrige y continúa.
+            </p>
+          </div>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 28 }}>
+            {Object.entries(STIMULI).map(([key, val]) => (
+              <div key={key} style={{ background: cardBg, borderRadius: 8, padding: "10px 14px", border: "1px solid " + CAT_COLORS[key] + "33", flex: "1 1 140px" }}>
+                <div style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: "0.15em", color: CAT_COLORS[key], marginBottom: 6, fontWeight: 600 }}>{val.shortLabel}</div>
+                <div style={{ fontSize: 11, color: "#6b7280", lineHeight: 1.5 }}>{val.items.join(", ")}</div>
+              </div>
+            ))}
+          </div>
+          <button onClick={() => setPhase("instructions")} style={{ background: accent, color: bg, border: "none", borderRadius: 6, padding: "12px 32px", fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: mono, letterSpacing: "0.05em" }}>
+            COMENZAR →
+          </button>
+          <div style={{ marginTop: 16, fontSize: 10, color: "#4b5563" }}>ID: {participantId} · Requiere teclado · ~5–8 min · 7 bloques</div>
+        </div>
+      </div>
+    );
+  }
+
+  // ===================== INSTRUCTIONS =====================
+  if (phase === "instructions") {
+    const block = getBlocks()[blockIdx];
+    return (
+      <div style={{ background: bg, minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: mono, color: fg, padding: 20 }}>
+        <div style={{ maxWidth: 540, textAlign: "center" }}>
+          <div style={{ fontSize: 10, letterSpacing: "0.25em", textTransform: "uppercase", color: "#6b7280", marginBottom: 6 }}>Bloque {block.id} de {getBlocks().length}</div>
+          <h2 style={{ fontSize: 20, fontWeight: 400, marginBottom: 16, fontFamily: sans }}>{block.name}</h2>
+          <p style={{ fontSize: 13, color: "#9ca3af", marginBottom: 28, lineHeight: 1.7 }}>{block.description}</p>
+          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 32, padding: "0 20px" }}>
+            <div style={{ textAlign: "left" }}>
+              <div style={{ fontSize: 10, color: "#6b7280", marginBottom: 6, letterSpacing: "0.1em" }}>← E (IZQ)</div>
+              {block.leftCategories.map(c => <div key={c} style={{ marginBottom: 4 }}><CatLabel cat={c} /></div>)}
+            </div>
+            <div style={{ textAlign: "right" }}>
+              <div style={{ fontSize: 10, color: "#6b7280", marginBottom: 6, letterSpacing: "0.1em" }}>I (DER) →</div>
+              {block.rightCategories.map(c => <div key={c} style={{ marginBottom: 4 }}><CatLabel cat={c} /></div>)}
+            </div>
+          </div>
+          <div style={{ fontSize: 12, color: "#6b7280" }}>{block.trialsCount} ensayos · {block.isTest ? "⬤ CUENTA PARA RESULTADO" : "práctica"}</div>
+          <button onClick={startBlock} style={{ marginTop: 24, background: accent, color: bg, border: "none", borderRadius: 6, padding: "10px 28px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: mono }}>INICIAR</button>
+          <div style={{ marginTop: 10, fontSize: 10, color: "#4b5563" }}>o presiona Espacio / Enter</div>
+        </div>
+      </div>
+    );
+  }
+
+  // ===================== RUNNING =====================
+  if (phase === "running" && currentTrial) {
+    const block = getBlocks()[blockIdx];
+    const isTarget = currentTrial.category === "indigenous" || currentTrial.category === "european";
+    return (
+      <div style={{ background: bg, minHeight: "100vh", display: "flex", flexDirection: "column", fontFamily: mono, color: fg, userSelect: "none" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", padding: "20px 32px 0", flexShrink: 0 }}>
+          <div style={{ textAlign: "left" }}>
+            {block.leftCategories.map(c => <div key={c} style={{ marginBottom: 2 }}><CatLabel cat={c} /></div>)}
+            <div style={{ fontSize: 10, color: "#4b5563", marginTop: 4 }}>E</div>
+          </div>
+          <div style={{ fontSize: 10, color: "#4b5563", alignSelf: "center" }}>{trialIdx + 1}/{trials.length}</div>
+          <div style={{ textAlign: "right" }}>
+            {block.rightCategories.map(c => <div key={c} style={{ marginBottom: 2 }}><CatLabel cat={c} /></div>)}
+            <div style={{ fontSize: 10, color: "#4b5563", marginTop: 4 }}>I</div>
+          </div>
+        </div>
+        <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column" }}>
+          <div style={{ fontSize: isTarget ? 32 : 28, fontWeight: isTarget ? 700 : 400, color: CAT_COLORS[currentTrial.category], fontFamily: isTarget ? sans : mono, textTransform: isTarget ? "none" : "lowercase" }}>
+            {currentTrial.word}
+          </div>
+          {error && <div style={{ color: "#ef4444", fontSize: 36, marginTop: 16, fontWeight: 700 }}>✗</div>}
+        </div>
+        <div style={{ height: 3, background: borderSub, margin: "0 32px 20px" }}>
+          <div style={{ height: "100%", background: accent, width: (trialIdx / trials.length * 100) + "%", transition: "width 0.15s ease", borderRadius: 2 }} />
+        </div>
+      </div>
+    );
+  }
+
+  // ===================== RESULTS =====================
+  if (phase === "results") {
+    const { d, sd, meanC, meanI } = getResults();
+    const interp = interpretD(d);
+    const cTrials = allResults.filter(r => r.isTest && r.testBlock === "compatible");
+    const iTrials = allResults.filter(r => r.isTest && r.testBlock === "incompatible");
+    const bins = [0, 300, 400, 500, 600, 700, 800, 1000, 1500, 3000];
+    const histC = bins.slice(0, -1).map((_, i) => cTrials.filter(t => t.rt >= bins[i] && t.rt < bins[i + 1]).length);
+    const histI = bins.slice(0, -1).map((_, i) => iTrials.filter(t => t.rt >= bins[i] && t.rt < bins[i + 1]).length);
+    const maxH = Math.max(...histC, ...histI, 1);
+
+    return (
+      <div style={{ background: bg, minHeight: "100vh", fontFamily: mono, color: fg, padding: "40px 20px", display: "flex", justifyContent: "center" }}>
+        <div style={{ maxWidth: 640, width: "100%" }}>
+          <div style={{ fontSize: 10, letterSpacing: "0.25em", textTransform: "uppercase", color: accent, marginBottom: 8 }}>Resultados</div>
+          <h1 style={{ fontSize: 24, fontWeight: 300, marginBottom: 24, fontFamily: sans }}>Tu resultado</h1>
+
+          {/* Save status */}
+          <div style={{ fontSize: 11, marginBottom: 20, display: "flex", alignItems: "center", gap: 6,
+            color: saving ? "#f59e0b" : saveStatus === "ok" ? "#a3e635" : saveStatus === "no_url" ? "#6b7280" : "#ef4444" }}>
+            {saving ? "⏳ Guardando..." :
+             saveStatus === "ok" ? "✓ Datos guardados en servidor" :
+             saveStatus === "no_url" ? "⚠ Sin servidor configurado — descarga CSV abajo" :
+             "✗ Error al guardar — descarga CSV abajo"}
+          </div>
+
+          {/* D-Score */}
+          <div style={{ background: cardBg, borderRadius: 12, padding: 28, marginBottom: 24, border: "1px solid " + interp.color + "33" }}>
+            <div style={{ display: "flex", alignItems: "baseline", gap: 12, marginBottom: 12 }}>
+              <span style={{ fontSize: 48, fontWeight: 700, color: interp.color, fontFamily: sans }}>{d > 0 ? "+" : ""}{d.toFixed(3)}</span>
+              <span style={{ fontSize: 14, color: "#6b7280" }}>D-score</span>
+            </div>
+            <div style={{ fontSize: 13, color: fg, marginBottom: 8 }}>Preferencia implícita: <strong style={{ color: interp.color }}>{interp.level}</strong></div>
+            <div style={{ fontSize: 12, color: "#9ca3af", lineHeight: 1.6 }}>{interp.detail}</div>
+          </div>
+
+          {/* Means */}
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 24 }}>
+            <div style={{ background: cardBg, borderRadius: 8, padding: 16 }}>
+              <div style={{ fontSize: 10, color: "#6b7280", textTransform: "uppercase", letterSpacing: "0.15em", marginBottom: 4 }}>Compatible</div>
+              <div style={{ fontSize: 10, color: "#4b5563", marginBottom: 4 }}>Indígena+Bueno / Europeo+Malo</div>
+              <div style={{ fontSize: 22, fontWeight: 600, color: "#a3e635" }}>{meanC} ms</div>
+            </div>
+            <div style={{ background: cardBg, borderRadius: 8, padding: 16 }}>
+              <div style={{ fontSize: 10, color: "#6b7280", textTransform: "uppercase", letterSpacing: "0.15em", marginBottom: 4 }}>Incompatible</div>
+              <div style={{ fontSize: 10, color: "#4b5563", marginBottom: 4 }}>Europeo+Bueno / Indígena+Malo</div>
+              <div style={{ fontSize: 22, fontWeight: 600, color: "#fb923c" }}>{meanI} ms</div>
+            </div>
+          </div>
+
+          {/* Histogram */}
+          <div style={{ background: cardBg, borderRadius: 8, padding: 16, marginBottom: 24 }}>
+            <div style={{ fontSize: 10, color: "#6b7280", textTransform: "uppercase", letterSpacing: "0.15em", marginBottom: 12 }}>Distribución RT (ms)</div>
+            <div style={{ display: "flex", gap: 2, alignItems: "flex-end", height: 50 }}>
+              {histC.map((count, i) => (
+                <div key={i} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
+                  <div style={{ width: "70%", height: Math.max(2, (count / maxH) * 45), background: "#a3e635", borderRadius: "2px 2px 0 0", opacity: 0.7 }} />
+                  <div style={{ width: "70%", height: Math.max(2, (histI[i] / maxH) * 45), background: "#fb923c", borderRadius: "0 0 2px 2px", opacity: 0.7 }} />
+                </div>
+              ))}
+            </div>
+            <div style={{ display: "flex", gap: 2, marginTop: 4 }}>
+              {bins.slice(0, -1).map((b, i) => <div key={i} style={{ flex: 1, fontSize: 8, color: "#4b5563", textAlign: "center" }}>{b < 1000 ? b : (b/1000)+"k"}</div>)}
+            </div>
+            <div style={{ display: "flex", gap: 16, marginTop: 8, justifyContent: "center" }}>
+              <span style={{ fontSize: 10, color: "#a3e635" }}>■ Compatible</span>
+              <span style={{ fontSize: 10, color: "#fb923c" }}>■ Incompatible</span>
+            </div>
+          </div>
+
+          {/* Scale */}
+          <div style={{ background: cardBg, borderRadius: 8, padding: 16, marginBottom: 24 }}>
+            <div style={{ position: "relative", height: 28, background: "linear-gradient(90deg, #2dd4bf 0%, #6b7280 50%, #ef4444 100%)", borderRadius: 4, marginBottom: 8 }}>
+              <div style={{ position: "absolute", left: Math.min(95, Math.max(5, (d + 2) / 4 * 100)) + "%", top: -4, transform: "translateX(-50%)", width: 3, height: 36, background: fg, borderRadius: 2 }} />
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 9, color: "#6b7280" }}>
+              <span>Pro-Indígena/Afro</span><span>Neutral</span><span>Pro-Europeo/Blanco</span>
+            </div>
+          </div>
+
+          <div style={{ fontSize: 11, color: "#4b5563", lineHeight: 1.7, marginBottom: 24, borderLeft: "2px solid " + borderSub, paddingLeft: 16 }}>
+            <strong style={{ color: "#6b7280" }}>Nota:</strong> D-score calculado según Greenwald et al. (2003). Un D positivo indica mayor facilidad al emparejar Europeo+Bueno / Indígena+Malo.
+          </div>
+
+          <div style={{ display: "flex", gap: 12, marginBottom: 24 }}>
+            <button onClick={() => downloadCSV(allResults, demographics, participantId)}
+              style={{ background: "transparent", color: accent, border: "1px solid " + accent + "33", borderRadius: 6, padding: "10px 20px", fontSize: 12, cursor: "pointer", fontFamily: mono }}>
+              ↓ DESCARGAR CSV
+            </button>
+          </div>
+
+          <div style={{ fontSize: 13, color: fg, marginBottom: 16 }}>
+            Gracias por participar.{demographics.future_participate ? " Te contactaremos cuando haya juegos experimentales disponibles." : ""}
+          </div>
+          <div style={{ fontSize: 10, color: "#4b5563" }}>ID: {participantId}</div>
+        </div>
+      </div>
+    );
+  }
+
+  return null;
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
